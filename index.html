@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f4a37" />
+  <meta name="description" content="Rail Rush — a zero-build 3D WebGL jungle endless runner built with Three.js, curved-world shaders, dynamic biomes, custom hoverboards, and procedural Web Audio." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231f4a37'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%23ffc928' stroke='%23132218' stroke-width='4'/%3E%3Cpolygon points='32,14 38,26 50,28 41,36 43,48 32,42 21,48 23,36 14,28 26,26' fill='%23fff6cc'/%3E%3C/svg%3E" />
+  <title>Rail Rush — 3D WebGL Jungle Runner</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- UI LAYER -->
+  <div id="ui-root">
+
+    <!-- 1. TITLE / LOBBY -->
+    <section id="screen-title" class="screen active">
+      <div class="title-top">
+        <button id="btn-settings-top" class="icon-btn-dark" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.5 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+        </button>
+        <div class="title-currencies">
+          <button class="cur-pill" id="title-coins-pill">
+            <span class="medallion gold"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2L4.5 6.3v11.4L12 22l7.5-4.3V6.3L12 2zm0 3.3l4.6 2.7v5.4L12 16.1l-4.6-2.7V8L12 5.3z"/><rect x="10.8" y="7.5" width="2.4" height="6.4" rx="1" fill="currentColor"/></svg></span>
+            <span id="title-coins">500</span>
+          </button>
+          <button class="cur-pill" id="title-stones-pill">
+            <span class="medallion purple"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2L5 9l7 13 7-13-7-7zm0 3.2L16 9.3l-4 7.7-4-7.7L12 5.2z"/></svg></span>
+            <span id="title-stones">3</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="title-hero">
+        <h1 class="game-title">RAIL RUSH</h1>
+        <button id="title-best-pill" class="best-pill">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 3h12v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 15.9V18h4v2H7v-2h4v-2.1A5 5 0 0 1 7.3 12H7a4 4 0 0 1-4-4V5h3V3z"/></svg>
+          <span id="title-best-text">Play · ×1</span>
+          <span id="title-best-dot" class="notif-dot hidden"></span>
+        </button>
+      </div>
+
+      <div class="title-bottom">
+        <p id="title-hint" class="control-hint">Swipe or Arrow Keys · Space / Double-tap for Board</p>
+        <div class="title-dock">
+          <button id="btn-style" class="bevel-btn blue">
+            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a3 3 0 0 1 3 3c0 1.2-.7 2.2-1.8 2.7l-.2.1v1.4l8.3 4.8a1.5 1.5 0 0 1-.8 2.8h-17a1.5 1.5 0 0 1-.8-2.8L11 10.2V7.8l.4-.2A1 1 0 0 0 12 6a1 1 0 0 0-1-1 1 1 0 0 0-1 1H8a4 4 0 0 1 4-3z"/></svg>
+            <span>STYLE</span>
+          </button>
+          <button id="btn-play" class="bevel-btn green play-main">
+            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l12-7.5L7 4.5z"/></svg>
+            <span>PLAY</span>
+          </button>
+          <button id="btn-shop" class="bevel-btn amber">
+            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 7V6a5 5 0 0 1 10 0v1h3l1 14H3L4 7h3zm2 0h6V6a3 3 0 0 0-6 0v1z"/></svg>
+            <span>SHOP</span>
+            <span id="shop-dot" class="notif-dot corner hidden"></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. GAMEPLAY HUD -->
+    <section id="screen-hud" class="screen">
+      <div class="hud-top">
+        <button id="btn-pause" class="hud-pause" aria-label="Pause">
+          <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4.5" height="14" rx="1.5" fill="currentColor"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.5" fill="currentColor"/></svg>
+        </button>
+
+        <div class="hud-score-wrap">
+          <div id="hud-mult" class="hud-mult">x1</div>
+          <div id="hud-score" class="hud-score">0</div>
+        </div>
+
+        <div class="hud-coin-pill">
+          <span class="medallion gold small"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l2.9 6.3L22 9.2l-5 4.8 1.2 6.8L12 17.5 5.8 20.8 7 14 2 9.2l7.1-.9L12 2z"/></svg></span>
+          <span id="hud-coins">0</span>
+        </div>
+      </div>
+
+      <div id="hud-powers" class="hud-powers"></div>
+      <div id="hud-banner" class="hud-banner hidden"></div>
+
+      <!-- Vertical Right-Edge Board Gauge (active while surfing!) -->
+      <div id="hud-board-gauge" class="board-gauge hidden">
+        <div class="gauge-bars" id="gauge-bars">
+          <div class="g-seg"></div><div class="g-seg"></div><div class="g-seg"></div><div class="g-seg"></div>
+        </div>
+        <div id="gauge-icon" class="gauge-icon"></div>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="speed-pill">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 4a9 9 0 0 0-9 9 9 9 0 0 0 2.6 6.4l1.4-1.4A7 7 0 1 1 19 13h2a9 9 0 0 0-9-9zm1 4h-2v6l4.5 2.7 1-1.7-3.5-2.1V8z"/></svg>
+          <span id="hud-speed">44 km/h</span>
+        </div>
+        <button id="btn-board" class="hud-board-btn hidden">
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 17l11-11c2-2 5.5-2 5 1l-11 11c-2 2-5.5 2-5-1z"/></svg>
+          <span id="hud-board-count">3</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. PAUSE / MISSION SET (Jungle Parchment!) -->
+    <section id="screen-pause" class="screen parchment-bg">
+      <div class="jungle-top" id="pause-top-strip"></div>
+      <div class="scroll-area">
+        <div class="mission-header">
+          <div class="mini-hero-badge" id="pause-hero-badge"></div>
+          <div class="mh-text">
+            <h2>Mission Set</h2>
+            <p id="pause-sub">Score 0 · +0 coins</p>
+          </div>
+          <div class="mh-star">+1 ★</div>
+        </div>
+
+        <div class="mult-chip" id="pause-mult-chip">Score Multiplier: ×1 / ×8</div>
+        <div id="pause-missions" class="mission-list"></div>
+
+        <div class="toggle-row">
+          <button id="pause-music" class="chip-toggle">♪ Music On</button>
+          <button id="pause-sfx" class="chip-toggle">⚡ SFX On</button>
+        </div>
+      </div>
+      <div class="bottom-bar-pair">
+        <button id="btn-quit" class="bevel-btn red flex1">QUIT</button>
+        <button id="btn-resume" class="bevel-btn green flex13">▶ RESUME</button>
+      </div>
+    </section>
+
+    <!-- 4. REVIVE OVERLAY ("KEEP GOING?") -->
+    <section id="screen-revive" class="screen overlay-dim">
+      <div class="parchment-card revive-card">
+        <div class="card-banner">KEEP GOING?</div>
+        <svg class="ring-svg" viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="40" stroke="#d8e4cd" stroke-width="9" fill="none"/>
+          <circle id="revive-ring" cx="50" cy="50" r="40" stroke="#9333ea" stroke-width="9" fill="none" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="0" transform="rotate(-90 50 50)"/>
+          <text id="revive-num" x="50" y="59" text-anchor="middle" font-size="34" font-weight="900" fill="#173325">5</text>
+        </svg>
+        <button id="btn-revive" class="bevel-btn purple full-w">💎 Revive (1)</button>
+        <p id="revive-have" class="muted-center">Power Stones: 3</p>
+        <button id="btn-skip" class="text-btn">No thanks</button>
+      </div>
+    </section>
+
+    <!-- 5. NEW HIGH SCORE GOLDEN SUNBURST -->
+    <section id="screen-highscore" class="screen sunburst-screen">
+      <canvas id="sunburst-canvas"></canvas>
+      <button id="btn-share-hs" class="floating-share">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M18 16a3 3 0 0 0-2.4 1.2L8.9 13.8a3.2 3.2 0 0 0 0-3.6l6.7-3.4A3 3 0 1 0 15 5a3 3 0 0 0 .1.7L8.4 9.1a3 3 0 1 0 0 5.8l6.7 3.4a3 3 0 1 0 2.9-2.3z"/></svg>
+        <span>Share</span>
+      </button>
+      <div class="hs-content">
+        <div class="hs-label">New High Score!</div>
+        <div id="hs-score" class="hs-score">0</div>
+        <div id="hs-hero" class="hs-hero"></div>
+        <div class="hs-tap">Tap to continue</div>
+      </div>
+    </section>
+
+    <!-- 6. FULL-SCREEN JUNGLE SHOWCASE HUB (Outfits | Boards | Boosts | Rewards) -->
+    <section id="screen-shop" class="screen parchment-bg">
+      <div class="jungle-top" id="shop-top-strip"></div>
+
+      <div id="shop-body" class="shop-body">
+        <!-- Shared Live 3D Showcase Canvas (shown in Outfits & Boards!) -->
+        <div id="showcase-panel" class="showcase-panel">
+          <h2 id="showcase-title">Hiker</h2>
+          <p id="showcase-sub">Jungle Scout</p>
+          <div class="showcase-stage">
+            <canvas id="showcase-canvas"></canvas>
+            <div class="pedestal-shadow"></div>
+          </div>
+          <div id="showcase-perk" class="perk-banner hidden"></div>
+          <button id="showcase-action" class="bevel-btn green showcase-btn">EQUIPPED</button>
+        </div>
+
+        <div id="shop-list" class="scroll-area shop-list"></div>
+      </div>
+
+      <div class="shop-footer">
+        <div class="shop-tabs">
+          <button class="shop-tab active" data-tab="outfits">Outfits</button>
+          <button class="shop-tab" data-tab="boards">Boards</button>
+          <button class="shop-tab" data-tab="boosts">Boosts</button>
+          <button class="shop-tab" data-tab="rewards">Rewards<span id="tab-rewards-dot" class="tab-dot hidden"></span></button>
+        </div>
+        <button id="btn-shop-close" class="close-red" aria-label="Close">×</button>
+      </div>
+    </section>
+
+    <!-- 7. SETTINGS MODAL (Jungle Parchment) -->
+    <section id="screen-settings" class="screen overlay-dim">
+      <div class="parchment-card settings-card">
+        <div class="settings-head">
+          <div class="card-banner flex1">Settings</div>
+          <button id="btn-settings-close" class="close-red small-x" aria-label="Close">×</button>
+        </div>
+
+        <div class="ivory-card">
+          <div class="row-label">Graphics</div>
+          <div class="seg-row" id="set-quality">
+            <button data-q="smooth">Smooth</button>
+            <button data-q="standard">Standard</button>
+            <button data-q="max" class="active">Max</button>
+          </div>
+        </div>
+
+        <div class="ivory-card list-card">
+          <label class="set-row"><span>Music</span><input type="checkbox" id="set-music" checked /></label>
+          <label class="set-row"><span>Sound Effects</span><input type="checkbox" id="set-sfx" checked /></label>
+          <label class="set-row"><span>Curved Horizon</span><input type="checkbox" id="set-curve" checked /></label>
+          <div class="set-row">
+            <span>Controls</span>
+            <div class="seg-row compact" id="set-ctrl">
+              <button data-c="swipe" class="active">Swipe</button>
+              <button data-c="tap">Tap</button>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-settings-done" class="bevel-btn green full-w">DONE</button>
+      </div>
+    </section>
+
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
