@@ -36,16 +36,25 @@ export class RailRushEngine {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = BIOMES[0].exposure;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(BIOMES[0].fog, 0.0085);
+    this.fog = new THREE.FogExp2(BIOMES[0].fog, BIOMES[0].fogDens);
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(64, 1, 0.3, 240);
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 250);
     this.tex = createTextures(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+
+    // Pre-bake 4 tiny PMREM environment maps (one per biome) for real sky/sun reflections on rails, trains & gold!
+    this.envMaps = this._buildBiomeEnvs();
+    this.scene.environment = this.envMaps[0];
+    this.scene.environmentIntensity = 0.85;
+    this.curBiomeIdx = 0;
+    this.lastAnnouncedBiome = 0;
+    this.fxFlash = 0;
+    this.fxFlashCol = "rgba(255,255,255,0)";
 
     // Shared curved-world uniforms
     this.uCurve = {
@@ -54,13 +63,17 @@ export class RailRushEngine {
       z: { value: 0.0 },
     };
 
-    // Sky dome gradient shader
+    // Atmospheric Sky Dome GLSL shader: Rayleigh gradient + Mie solar corona + drifting FBM clouds!
     this.skyUniforms = {
       top: { value: new THREE.Color(BIOMES[0].skyTop) },
       mid: { value: new THREE.Color(BIOMES[0].skyMid) },
       bot: { value: new THREE.Color(BIOMES[0].skyBot) },
+      cloudCol: { value: new THREE.Color(BIOMES[0].cloudCol) },
+      sunCol: { value: new THREE.Color(BIOMES[0].sunCol) },
+      sunDir: { value: new THREE.Vector3(0.32, 0.38, -0.87).normalize() },
+      time: { value: 0 },
     };
-    const skyGeo = new THREE.SphereGeometry(200, 24, 14);
+    const skyGeo = new THREE.SphereGeometry(205, 32, 18);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -69,10 +82,35 @@ export class RailRushEngine {
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
         uniform vec3 top; uniform vec3 mid; uniform vec3 bot;
+        uniform vec3 cloudCol; uniform vec3 sunCol; uniform vec3 sunDir;
+        uniform float time;
         varying vec3 vDir;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+        float noise(vec2 p){
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                     mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        float fbm(vec2 p){
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.04; a *= 0.5; }
+          return v;
+        }
         void main(){
-          float h = clamp(vDir.y * 1.45 + 0.12, 0.0, 1.0);
-          vec3 col = h < 0.38 ? mix(bot, mid, h / 0.38) : mix(mid, top, (h - 0.38) / 0.62);
+          float h = clamp(vDir.y * 1.48 + 0.12, 0.0, 1.0);
+          vec3 col = h < 0.36 ? mix(bot, mid, h / 0.36) : mix(mid, top, (h - 0.36) / 0.64);
+          // Soft horizon Mie haze & solar corona
+          float sunDot = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
+          col += sunCol * (pow(sunDot, 10.0) * 0.24 + pow(sunDot, 180.0) * 0.95);
+          // Volumetric-style drifting soft clouds above horizon
+          if (vDir.y > 0.02) {
+            vec2 uv = vDir.xz / (vDir.y + 0.22) * 1.15 + vec2(time * 0.018, time * 0.008);
+            float c = smoothstep(0.46, 0.78, fbm(uv));
+            float fade = smoothstep(0.02, 0.26, vDir.y) * smoothstep(0.95, 0.55, vDir.y);
+            vec3 litCloud = mix(cloudCol * 0.88, sunCol, pow(sunDot, 3.0) * 0.35);
+            col = mix(col, litCloud, c * fade * 0.55);
+          }
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -80,44 +118,63 @@ export class RailRushEngine {
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyDome);
 
-    // Soft sun glow billboard
+    // Subtle atmospheric sun halo sprite
     this.sunSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: this.tex.glowTex, color: BIOMES[0].sunCol, transparent: true, opacity: 0.8, fog: false, depthWrite: false })
+      new THREE.SpriteMaterial({ map: this.tex.glowTex, color: BIOMES[0].sunCol, transparent: true, opacity: 0.72, fog: false, depthWrite: false, blending: THREE.AdditiveBlending })
     );
-    this.sunSprite.scale.set(34, 34, 1);
+    this.sunSprite.scale.set(42, 42, 1);
     this.scene.add(this.sunSprite);
 
-    // Lights
+    // Three-point lighting: cool-sky/warm-earth hemi + directional sun key + subtle backlight rim!
     this.hemi = new THREE.HemisphereLight(BIOMES[0].hemiSky, BIOMES[0].hemiGround, BIOMES[0].hemiInt);
     this.scene.add(this.hemi);
 
     this.sun = new THREE.DirectionalLight(BIOMES[0].sunCol, BIOMES[0].sunInt);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1024, 1024);
+    this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.camera.near = 2;
-    this.sun.shadow.camera.far = 70;
-    this.sun.shadow.camera.left = -16;
-    this.sun.shadow.camera.right = 16;
-    this.sun.shadow.camera.top = 20;
-    this.sun.shadow.camera.bottom = -20;
-    this.sun.shadow.bias = -0.0008;
+    this.sun.shadow.camera.far = 75;
+    this.sun.shadow.camera.left = -14;
+    this.sun.shadow.camera.right = 14;
+    this.sun.shadow.camera.top = 18;
+    this.sun.shadow.camera.bottom = -18;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.035;
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
-    // Shared corridor materials (curved + biome-tinted; flagged shared so tile recycle never disposes them)
+    this.rimLight = new THREE.DirectionalLight(BIOMES[0].rimCol, 0.55);
+    this.rimLight.position.set(-10, 9, -18);
+    this.scene.add(this.rimLight);
+
+    // Shared corridor PBR materials (true tangent-space normal maps + roughness + AO!)
     this.matCache = {
-      road: makeCurved(new THREE.MeshStandardMaterial({ map: this.tex.roadMap, bumpMap: this.tex.roadBump, bumpScale: 0.08, roughnessMap: this.tex.roadRough, roughness: 0.9, color: BIOMES[0].groundTint }), this.uCurve),
-      grass: makeCurved(new THREE.MeshStandardMaterial({ map: this.tex.grassMap, roughness: 0.88, color: BIOMES[0].grassTint }), this.uCurve),
-      stone: makeCurved(new THREE.MeshStandardMaterial({ map: this.tex.stoneMap, bumpMap: this.tex.stoneBump, bumpScale: 0.14, roughness: 0.86, color: 0xffffff }), this.uCurve),
-      arch: makeCurved(new THREE.MeshStandardMaterial({ color: 0x4b5c51, roughness: 0.84 }), this.uCurve),
-      moss: makeCurved(new THREE.MeshStandardMaterial({ color: 0x3b8f48, roughness: 0.85 }), this.uCurve),
-      trunk: makeCurved(new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.90 }), this.uCurve),
-      leafA: makeCurved(new THREE.MeshStandardMaterial({ color: 0x2e8540, roughness: 0.78 }), this.uCurve),
-      leafB: makeCurved(new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 0.74 }), this.uCurve),
-      rail: makeCurved(new THREE.MeshStandardMaterial({ color: 0xbac4cf, roughness: 0.28, metalness: 0.82 }), this.uCurve),
-      sleeper: makeCurved(new THREE.MeshStandardMaterial({ map: this.tex.woodMap, roughness: 0.88 }), this.uCurve),
-      winAmber: makeCurved(new THREE.MeshBasicMaterial({ color: 0xffbe5c }), this.uCurve),
-      winTeal: makeCurved(new THREE.MeshBasicMaterial({ color: 0x5eead4 }), this.uCurve),
+      road: makeCurved(new THREE.MeshStandardMaterial({
+        map: this.tex.roadMap, normalMap: this.tex.roadNormal, normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: this.tex.roadRough, aoMap: this.tex.roadAo, aoMapIntensity: 0.75,
+        roughness: 0.92, envMapIntensity: 0.55, color: BIOMES[0].groundTint,
+      }), this.uCurve),
+      grass: makeCurved(new THREE.MeshStandardMaterial({
+        map: this.tex.grassMap, normalMap: this.tex.grassNormal, normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.86, envMapIntensity: 0.45, color: BIOMES[0].grassTint,
+      }), this.uCurve),
+      stone: makeCurved(new THREE.MeshStandardMaterial({
+        map: this.tex.stoneMap, normalMap: this.tex.stoneNormal, normalScale: new THREE.Vector2(1.25, 1.25),
+        roughnessMap: this.tex.stoneRough, roughness: 0.88, envMapIntensity: 0.5, color: 0xffffff,
+      }), this.uCurve),
+      arch: makeCurved(new THREE.MeshStandardMaterial({
+        color: 0x4b5c52, normalMap: this.tex.stoneNormal, normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.84, envMapIntensity: 0.55,
+      }), this.uCurve),
+      moss: makeCurved(new THREE.MeshStandardMaterial({ color: 0x388644, roughness: 0.82, envMapIntensity: 0.4 }), this.uCurve),
+      trunk: makeCurved(new THREE.MeshStandardMaterial({ color: 0x5c3a21, normalMap: this.tex.woodNormal, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.90 }), this.uCurve),
+      leafA: makeCurved(new THREE.MeshStandardMaterial({ color: 0x267536, roughness: 0.72, envMapIntensity: 0.48 }), this.uCurve),
+      leafB: makeCurved(new THREE.MeshStandardMaterial({ color: 0x489e47, roughness: 0.68, envMapIntensity: 0.52 }), this.uCurve),
+      rail: makeCurved(new THREE.MeshStandardMaterial({ color: 0xd0d8e0, roughness: 0.20, metalness: 0.94, envMapIntensity: 1.55 }), this.uCurve),
+      railBase: makeCurved(new THREE.MeshStandardMaterial({ color: 0x3c2e28, roughness: 0.68, metalness: 0.62, envMapIntensity: 0.7 }), this.uCurve),
+      sleeper: makeCurved(new THREE.MeshStandardMaterial({ map: this.tex.woodMap, normalMap: this.tex.woodNormal, normalScale: new THREE.Vector2(0.75, 0.75), roughness: 0.88 }), this.uCurve),
+      winAmber: makeCurved(new THREE.MeshBasicMaterial({ color: 0xffc668 }), this.uCurve),
+      winTeal: makeCurved(new THREE.MeshBasicMaterial({ color: 0x62ecd6 }), this.uCurve),
     };
     Object.values(this.matCache).forEach((m) => { m.userData.shared = true; });
 
@@ -164,6 +221,8 @@ export class RailRushEngine {
 
     // Instanced weather (angled rain streaks + drifting fireflies!)
     this._initWeather();
+    // Low-lying atmospheric jungle mist sheets (subtle depth layers far down corridor!)
+    this._initValleyMist();
     // Pooled 3D burst particles
     this._initParticles();
     // Static Lobby props
@@ -309,14 +368,74 @@ export class RailRushEngine {
     this.lobbyGroup.add(tL, rR, tR);
   }
 
+  _buildBiomeEnvs() {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const envs = BIOMES.map((b) => {
+      const s = new THREE.Scene();
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(12, 16, 10),
+        new THREE.ShaderMaterial({
+          side: THREE.BackSide,
+          uniforms: {
+            t: { value: new THREE.Color(b.skyTop) },
+            m: { value: new THREE.Color(b.skyBot) },
+            g: { value: new THREE.Color(b.hemiGround) },
+            sc: { value: new THREE.Color(b.sunCol) },
+          },
+          vertexShader: `varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+          fragmentShader: `
+            uniform vec3 t; uniform vec3 m; uniform vec3 g; uniform vec3 sc;
+            varying vec3 d;
+            void main(){
+              vec3 sky = d.y > 0.0 ? mix(m, t, clamp(d.y * 1.4, 0.0, 1.0)) : mix(m * 0.55, g, clamp(-d.y * 2.0, 0.0, 1.0));
+              float sun = pow(max(dot(normalize(d), normalize(vec3(0.4, 0.45, -0.8))), 0.0), 18.0);
+              gl_FragColor = vec4(sky + sc * sun * 1.4, 1.0);
+            }
+          `,
+        })
+      );
+      s.add(dome);
+      const rt = pmrem.fromScene(s, 0.04);
+      dome.geometry.dispose();
+      dome.material.dispose();
+      return rt.texture;
+    });
+    pmrem.dispose();
+    return envs;
+  }
+
+  _initValleyMist() {
+    this.mistPlanes = [];
+    this.mistMat = new THREE.MeshBasicMaterial({
+      map: this.tex.mistTex, color: BIOMES[0].fog, transparent: true, opacity: 0.24,
+      depthWrite: false, fog: false,
+    });
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(34, 9.5), this.mistMat);
+      m.userData.baseZ = -(28 + i * 22);
+      m.userData.phase = i * 1.7;
+      m.position.set(0, 2.2 + (i % 2) * 1.1, m.userData.baseZ);
+      this.scene.add(m);
+      this.mistPlanes.push(m);
+    }
+  }
+
   applyQuality(q) {
     this.save.quality = q;
     const dpr = q === "smooth" ? 1.0 : q === "standard" ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2.0);
     this.renderer.setPixelRatio(dpr);
-    this.sun.castShadow = q !== "smooth";
-    this.renderer.shadowMap.enabled = q !== "smooth";
-    this.rainMesh.visible = q !== "smooth";
-    this.ffMesh.visible = q !== "smooth";
+    const hasSh = q !== "smooth";
+    this.sun.castShadow = hasSh;
+    this.renderer.shadowMap.enabled = hasSh;
+    const smSize = q === "max" ? 2048 : 1024;
+    if (this.sun.shadow.mapSize.x !== smSize) {
+      this.sun.shadow.mapSize.set(smSize, smSize);
+      if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+    }
+    this.rainMesh.visible = hasSh && (this.curBiome?.rain ?? false);
+    this.ffMesh.visible = hasSh;
+    if (this.mistPlanes) this.mistPlanes.forEach((m) => (m.visible = hasSh));
     this.resize();
   }
 
@@ -485,6 +604,7 @@ export class RailRushEngine {
       return keep;
     });
     this._spawnBurst(this.px, this.py + 1.0, pz - 1, 0xe879f9, 24, 12, 8, 1.3, 0.72);
+    this.fxFlash = 0.55; this.fxFlashCol = "rgba(232,121,249,0.38)";
     this.showBanner("REVIVED!", "#e879f9");
     this.sound.revive();
     this.sound.startMusic();
@@ -516,13 +636,15 @@ export class RailRushEngine {
 
   _makeTrackTile(tileIdx) {
     const g = new THREE.Group();
-    // Sunlit earthy roadbed plane (8.2m x 12m, subdivided for silky curved horizon!)
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 12.02, 2, 6), this.matCache.road);
+    // Sunlit crushed-ballast roadbed plane (8.2m x 12m, subdivided + UV2 for aoMap!)
+    const roadGeo = new THREE.PlaneGeometry(8.2, 12.02, 2, 6);
+    roadGeo.setAttribute("uv2", roadGeo.attributes.uv);
+    const road = new THREE.Mesh(roadGeo, this.matCache.road);
     road.rotation.x = -Math.PI / 2;
     road.receiveShadow = true;
     g.add(road);
 
-    // Platforms flanking tracks
+    // Grass-topped flanking platforms
     for (const side of [-1, 1]) {
       const curb = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.50, 12.02, 1, 1, 4), this.matCache.grass);
       curb.position.set(side * 5.05, 0.25, 0);
@@ -530,20 +652,27 @@ export class RailRushEngine {
       g.add(curb);
     }
 
-    // 6 crisp steel rails (3 lanes, segmented to curve smoothly with the horizon)
+    // 6 realistic T-profile steel rails (oxidized wide base flange + shiny sky-reflecting railhead!)
     for (const rx of [-3.28, -1.92, -0.68, 0.68, 1.92, 3.28]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 12.02, 1, 1, 4), this.matCache.rail);
-      rail.position.set(rx, 0.055, 0);
-      rail.receiveShadow = true;
-      g.add(rail);
+      const rBase = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 12.02, 1, 1, 4), this.matCache.railBase);
+      rBase.position.set(rx, 0.042, 0);
+      const rHead = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.08, 12.02, 1, 1, 4), this.matCache.rail);
+      rHead.position.set(rx, 0.095, 0);
+      rHead.receiveShadow = true;
+      g.add(rBase, rHead);
     }
-    // Wooden sleepers
-    for (let z = -5.2; z <= 5.2; z += 1.75) {
+    // Creosote timber sleepers + iron tie-plates under each rail!
+    for (let z = -5.2; z <= 5.2; z += 1.50) {
       for (const lx of [-LANE_W, 0, LANE_W]) {
-        const sl = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.06, 0.36), this.matCache.sleeper);
+        const sl = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.065, 0.34), this.matCache.sleeper);
         sl.position.set(lx, 0.025, z);
         sl.receiveShadow = true;
         g.add(sl);
+        for (const ox of [-0.68, 0.68]) {
+          const plate = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.26), this.matCache.railBase);
+          plate.position.set(lx + ox, 0.055, z);
+          g.add(plate);
+        }
       }
     }
 
@@ -686,14 +815,26 @@ export class RailRushEngine {
   _updateBiome(dt) {
     const idx = this.mode === "title" ? 0 : Math.floor(this.distRun / 500) % BIOMES.length;
     const b = BIOMES[idx];
-    const k = 1 - Math.pow(0.18, dt);
+    const k = 1 - Math.pow(0.16, dt);
+
+    if (idx !== this.curBiomeIdx) {
+      this.curBiomeIdx = idx;
+      this.scene.environment = this.envMaps[idx];
+      if (this.mode === "play" && this.distRun >= 480 && idx !== this.lastAnnouncedBiome) {
+        this.lastAnnouncedBiome = idx;
+        this.showBanner(b.name.toUpperCase(), idx === 3 ? "#5eead4" : idx === 1 ? "#ffd166" : "#fff7d6");
+      }
+    }
 
     const lerpColor = (target, hex) => target.lerp(this._tmpCol.setHex(hex), k);
     lerpColor(this.skyUniforms.top.value, b.skyTop);
     lerpColor(this.skyUniforms.mid.value, b.skyMid);
     lerpColor(this.skyUniforms.bot.value, b.skyBot);
+    lerpColor(this.skyUniforms.cloudCol.value, b.cloudCol);
+    lerpColor(this.skyUniforms.sunCol.value, b.sunCol);
     lerpColor(this.fog.color, b.fog);
     lerpColor(this.sun.color, b.sunCol);
+    lerpColor(this.rimLight.color, b.rimCol);
     lerpColor(this.hemi.color, b.hemiSky);
     lerpColor(this.hemi.groundColor, b.hemiGround);
     lerpColor(this.matCache.road.color, b.groundTint);
@@ -701,10 +842,32 @@ export class RailRushEngine {
     this.sunSprite.material.color.lerp(this._tmpCol.setHex(b.sunCol), k);
     this.sun.intensity = lerp(this.sun.intensity, b.sunInt, k);
     this.hemi.intensity = lerp(this.hemi.intensity, b.hemiInt, k);
+    this.fog.density = lerp(this.fog.density, b.fogDens, k);
+    this.renderer.toneMappingExposure = lerp(this.renderer.toneMappingExposure, b.exposure, k);
     this.ffMat.color.lerp(this._tmpCol.setHex(b.fireflyCol), k);
+    // Wet-ground sheen on rainy biomes!
+    this.matCache.road.roughness = lerp(this.matCache.road.roughness, b.rain ? 0.44 : 0.92, k);
+    this.matCache.road.envMapIntensity = lerp(this.matCache.road.envMapIntensity, b.rain ? 1.25 : 0.55, k);
+    this.matCache.grass.roughness = lerp(this.matCache.grass.roughness, b.rain ? 0.56 : 0.86, k);
+    this.skyUniforms.time.value += dt;
+    this.fxFlash = Math.max(0, this.fxFlash - dt * 2.8);
+
+    if (this.mistMat) {
+      this.mistMat.color.copy(this.fog.color);
+      this.mistMat.opacity = lerp(this.mistMat.opacity, b.rain ? 0.28 : 0.16, k);
+    }
 
     this.curBiome = b;
     this.rainMesh.visible = this.save.quality !== "smooth" && b.rain;
+  }
+
+  _updateMist(pz) {
+    if (!this.mistPlanes) return;
+    const t = this.mode === "title" ? this.idleT : this.gt;
+    for (const m of this.mistPlanes) {
+      m.position.x = Math.sin(t * 0.28 + m.userData.phase) * 3.8;
+      m.position.z = pz + m.userData.baseZ;
+    }
   }
 
   _updateLobbyVisuals(dt) {
@@ -748,10 +911,12 @@ export class RailRushEngine {
 
     this.pyramid.position.set(0, -2.0, -148);
     this.skyDome.position.set(0, 0, 0);
-    this.sunSprite.position.set(14, 34, -170);
-    this.sun.position.set(12, 24, 14);
+    this.sunSprite.position.set(22, 36, -172);
+    this.skyUniforms.sunDir.value.set(0.18, 0.28, -0.94).normalize();
+    this.sun.position.set(14, 24, 14);
     this.sun.target.position.set(0, 0, -10);
     this.uCurve.z.value = 0;
+    this._updateMist(0);
   }
 
   _updateParticles(dt) {
@@ -1146,6 +1311,7 @@ export class RailRushEngine {
             return keep;
           });
           this._spawnBurst(newPx, this.py + 0.8, curPz - 2, st === 3 ? 0xe879f9 : 0x22e6f5, 22, 12, 8, 1.3, 0.65);
+          this.fxFlash = 0.5; this.fxFlashCol = st === 3 ? "rgba(232,121,249,0.35)" : "rgba(34,230,245,0.35)";
           this.showBanner("BOARD SAVED!", "#22e6f5");
           this.sound.boardSave();
           this._haptic("strong");
@@ -1154,6 +1320,7 @@ export class RailRushEngine {
           this.mode = "revive";
           this.reviveEnd = this.gt + 5.0;
           this.shakeUntil = this.gt + 0.35;
+          this.fxFlash = 0.75; this.fxFlashCol = "rgba(255,70,70,0.42)";
           this.sound.stopMusic();
           this.sound.crash();
           this._haptic("strong");
@@ -1251,25 +1418,34 @@ export class RailRushEngine {
       this.drone.userData.rotorR.rotation.y = -this.gt * 14;
     }
 
-    // Dynamic third-person chase camera + speed shake + FOV
+    // Dynamic third-person chase camera + speed shake + subtle footstep rhythm + FOV
     this.camY += (this.py - this.camY) * (1 - Math.pow(0.00001, dt));
-    const tFov = isJet ? 75 : isSurf ? 69 : 63 + clamp((this.speed - 14.5) * 0.45, 0, 7);
+    const stepBob = isRun ? Math.abs(Math.sin(this.distRun * 1.45)) * 0.045 : 0;
+    const tFov = isJet ? 76 : isSurf ? 69 : 62 + clamp((this.speed - 14.5) * 0.50, 0, 8);
     this.camFov += (tFov - this.camFov) * (1 - Math.pow(0.01, dt));
     const shake = this.shakeUntil > this.gt ? Math.sin(this.gt * 68) * (this.shakeUntil - this.gt) * 0.45 : 0;
     const spShake = this.speed > 20 ? Math.sin(this.gt * 40) * 0.012 : 0;
-    this.camera.position.set(this.camX * 0.68 + shake + spShake, 3.6 + this.camY * 0.88 + (isJet ? 0.6 : 0), pz + (isJet ? 7.6 : 6.2));
-    this.camera.lookAt(this.camX * 0.88, 1.35 + this.camY * 0.85, pz - 12);
+    this.camera.position.set(
+      this.camX * 0.68 + shake + spShake,
+      3.55 + this.camY * 0.88 + stepBob - this.landSquash * 0.14 + (isJet ? 0.6 : 0),
+      pz + (isJet ? 7.6 : 6.1)
+    );
+    this.camera.lookAt(this.camX * 0.88, 1.38 + this.camY * 0.85, pz - 12);
     this.camera.fov = this.camFov;
     this.camera.updateProjectionMatrix();
 
-    // Keep shadow map, pyramid, sky & curved-world horizon locked smoothly to runner!
-    this.sun.position.set(this.px + 12, 24, pz + 14);
+    // Dynamic sun angle per biome so shadows stretch naturally at sunset!
+    const so = this.curBiome?.sunOff || [16, 26, 14];
+    this.sun.position.set(this.px + so[0], so[1], pz + so[2]);
     this.sun.target.position.set(this.px, 0, pz - 14);
+    this.rimLight.position.set(this.px - so[0] * 0.6, 10, pz - 20);
     this.skyDome.position.set(0, 0, pz);
-    this.sunSprite.position.set(16, 34, pz - 165);
+    this.sunSprite.position.set(so[0] * 1.4, Math.max(18, so[1] * 1.5), pz - 168);
+    this.skyUniforms.sunDir.value.set(so[0] * 0.018, Math.max(0.18, so[1] * 0.016), -0.94).normalize();
     this.pyramid.position.set(0, -2.0, pz - 155);
     this.uCurve.z.value = pz;
 
+    this._updateMist(pz);
     this._updateWeather(dt, pz);
     this.renderer.render(this.scene, this.camera);
     this.onEvent("hud");
@@ -1284,12 +1460,27 @@ export class Showcase3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.2, 20);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x7ca682, 1.1));
-    const key = new THREE.DirectionalLight(0xfff6dd, 1.8);
+    this.scene.add(new THREE.HemisphereLight(0xf6faff, 0x628068, 1.15));
+    const key = new THREE.DirectionalLight(0xfff4d6, 2.1);
     key.position.set(2.5, 4.5, 3.5);
-    this.scene.add(key);
+    const rim = new THREE.DirectionalLight(0x88e6ff, 0.75);
+    rim.position.set(-2.5, 3.0, -2.8);
+    this.scene.add(key, rim);
+
+    // Studio PMREM reflection map so metallic boards, buckles & canteen shine in Store!
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envS = new THREE.Scene();
+    const envMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(5, 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0xe8f5e9, side: THREE.BackSide })
+    );
+    envS.add(envMesh);
+    this.scene.environment = pmrem.fromScene(envS, 0.06).texture;
+    envMesh.geometry.dispose(); envMesh.material.dispose();
+    pmrem.dispose();
 
     this.hero = buildHero(OUTFITS[0], null);
     this.hero.root.rotation.y = Math.PI;

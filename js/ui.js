@@ -104,6 +104,13 @@ export class GameUI {
     this.$("title-stones-pill").onclick = () => { this.sound.click(); this.openShop("boosts"); };
     this.$("title-best-pill").onclick = () => { this.sound.click(); this.openShop("rewards"); };
     this.$("btn-settings-top").onclick = () => { this.sound.click(); this.openSettings(); };
+    this.$("btn-audio-top").onclick = () => {
+      this.save.musicOn = !this.save.musicOn;
+      this.sound.setMusic(this.save.musicOn);
+      this.persist();
+      this._syncAudioIcon();
+      this.sound.click();
+    };
     this.$("btn-settings-close").onclick = () => { this.sound.click(); this._closeOverlay(); };
     this.$("btn-settings-done").onclick = () => { this.sound.click(); this._closeOverlay(); };
 
@@ -252,7 +259,14 @@ export class GameUI {
     });
   }
 
+  _syncAudioIcon() {
+    const on = Boolean(this.save.musicOn);
+    this.$("icon-audio-on").classList.toggle("hidden", !on);
+    this.$("icon-audio-off").classList.toggle("hidden", on);
+  }
+
   refreshTitle() {
+    this._syncAudioIcon();
     this.$("title-coins").textContent = fmtCompact(this.save.totalCoins);
     this.$("title-stones").textContent = String(this.save.stones);
     const pm = getPermMult(this.save);
@@ -268,12 +282,36 @@ export class GameUI {
 
   updateHud() {
     const e = this.engine;
-    this.$("hud-score").textContent = fmtNum(e.getScore());
+    const sc = e.getScore();
+    this.$("hud-score").textContent = fmtNum(sc);
     const multEl = this.$("hud-mult");
     multEl.textContent = `x${e.getMult()}`;
     multEl.classList.toggle("gold", e.multUntil > e.gt || (e.boardUntil > e.gt && this.save.boardStyle === 3));
-    this.$("hud-coins").textContent = fmtNum(e.runCoins);
+    const coinsEl = this.$("hud-coins");
+    if (coinsEl.textContent !== fmtNum(e.runCoins)) {
+      coinsEl.textContent = fmtNum(e.runCoins);
+      const pill = coinsEl.parentElement;
+      pill.classList.remove("pop");
+      void pill.offsetWidth;
+      pill.classList.add("pop");
+    }
     this.$("hud-speed").textContent = `${Math.floor(e.speed * 3)} km/h`;
+    const spPct = Math.max(8, Math.min(100, ((e.speed - 14.5) / 15.5) * 100));
+    this.$("hud-speed-fill").style.width = `${spPct}%`;
+    const biomeEl = this.$("hud-biome");
+    if (biomeEl && e.curBiome) biomeEl.textContent = e.curBiome.name;
+
+    // Impact flash + dynamic speed vignette
+    const flashEl = this.$("fx-flash");
+    if (flashEl) {
+      flashEl.style.opacity = e.fxFlash.toFixed(3);
+      flashEl.style.background = e.fxFlashCol;
+    }
+    const vigEl = this.$("fx-vignette");
+    if (vigEl) {
+      const spA = 0.24 + Math.min(0.28, (e.speed - 14.5) * 0.018);
+      vigEl.style.setProperty("--vig-alpha", spA.toFixed(3));
+    }
 
     // Power-up bars
     const bars = [];
